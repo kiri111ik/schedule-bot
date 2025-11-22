@@ -1,0 +1,214 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"strings"
+
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/joho/godotenv"
+)
+
+// Структура для хранения состояния диалога
+type UserState struct {
+	Step      string
+	Subject   string
+	Time      string
+	DayOfWeek string
+	WeekType  string
+}
+
+// Хранилище состояний пользователей
+var userStates = make(map[int64]*UserState)
+
+// Структура для предмета расписания
+type ScheduleItem struct {
+	Subject   string
+	Time      string
+	DayOfWeek string
+	WeekType  string // "even", "odd", "both"
+}
+
+// Хранилище расписания (в памяти, для продакшена лучше использовать БД)
+var userSchedules = make(map[int64][]ScheduleItem)
+
+func main() {
+	err := godotenv.Load()
+	if err != nil {
+		log.Fatal("Ошибка при загрузке файла .env")
+	}
+
+	bot, err := tgbotapi.NewBotAPI(os.Getenv("BOT_TOKEN"))
+	if err != nil {
+		log.Panic(err)
+	}
+
+	bot.Debug = true
+	log.Printf("Бот %s авторизован", bot.Self.UserName)
+
+	u := tgbotapi.NewUpdate(0)
+	u.Timeout = 60
+	updates := bot.GetUpdatesChan(u)
+
+	for update := range updates {
+		if update.Message != nil {
+			message(update, bot)
+		}
+	}
+}
+
+func message(update tgbotapi.Update, bot *tgbotapi.BotAPI) {
+	userID := update.Message.From.ID
+	chatID := update.Message.Chat.ID
+
+	// Проверяем, находится ли пользователь в процессе создания расписания
+	if state, exists := userStates[userID]; exists {
+		handleScheduleCreation(update, bot, state, userID, chatID)
+		return
+	}
+
+	// Обычная обработка команд
+	msg := tgbotapi.NewMessage(chatID, "")
+
+	switch update.Message.Text {
+	case "/delete_schedule":
+		delete(userSchedules, userID)
+		msg.Text = "✅ Все ваше расписание удалено!"
+	case "/start":
+		msg.Text = "Привет, я бот с расписанием. Ты можешь посмотреть расписание на неделю, добавлять дз. Напиши /help чтобы ознакомиться с функциями"
+	case "/help":
+		msg.Text = "Команды: \n/my_schedule - мое расписание\n/create_schedule - создать расписание\n/delete_schedule - удалить расписание\n/add_homework - добавить дз\n/cancel - отменить текущее действие"
+	case "/create_schedule":
+		startScheduleCreation(userID, chatID, bot)
+		return // Не продолжаем обычную обработку
+	case "/my_schedule":
+		showSchedule(userID, chatID, bot)
+		return
+	case "/cancel":
+		delete(userStates, userID)
+		msg.Text = "Текущее действие отменено"
+	default:
+		if update.Message.Photo != nil {
+			photo := tgbotapi.NewPhoto(chatID, tgbotapi.FileID(update.Message.Photo[len(update.Message.Photo)-1].FileID))
+			photo.Caption = update.Message.Text
+			bot.Send(photo)
+		} else {
+			msg.Text = "Я не знаю такой команды. Напиши /help чтобы посмотреть список команд"
+		}
+	}
+
+	if msg.Text != "" {
+		bot.Send(msg)
+	}
+}
+
+func startScheduleCreation(userID int64, chatID int64, bot *tgbotapi.BotAPI) {
+	userStates[userID] = &UserState{
+		Step: "subject",
+	}
+
+	msg := tgbotapi.NewMessage(chatID, "Давайте создадим расписание! 🗓️\n\nВведите название предмета:")
+	bot.Send(msg)
+}
+
+func handleScheduleCreation(update tgbotapi.Update, bot *tgbotapi.BotAPI, state *UserState, userID int64, chatID int64) {
+	msg := tgbotapi.NewMessage(chatID, "")
+
+	switch state.Step {
+	case "subject":
+		state.Subject = update.Message.Text
+		state.Step = "time"
+		msg.Text = "Теперь введите время занятия (например: 09:00-10:30):"
+
+	case "time":
+		state.Time = update.Message.Text
+		state.Step = "day"
+		msg.Text = "Теперь выберите день недели:\n\nПонедельник - /mon\nВторник - /tue\nСреда - /wed\nЧетверг - /thu\nПятница - /fri\nСуббота - /sat"
+
+	case "day":
+		dayMap := map[string]string{
+			"/mon": "Понедельник",
+			"/tue": "Вторник",
+			"/wed": "Среда",
+			"/thu": "Четверг",
+			"/fri": "Пятница",
+			"/sat": "Суббота",
+		}
+
+		if day, exists := dayMap[update.Message.Text]; exists {
+			state.DayOfWeek = day
+			state.Step = "week_type"
+			msg.Text = "Теперь выберите тип недели:\n\n📅 Четная неделя - /even\n📅 Нечетная неделя - /odd\n📅 Обе недели - /both"
+		} else {
+			msg.Text = "Выберите день недели из предложенных вариантов:\n/mon, /tue, /wed, /thu, /fri, /sat"
+		}
+
+	case "week_type":
+		weekTypeMap := map[string]string{
+			"/even": "Четная",
+			"/odd":  "Нечетная",
+			"/both": "Обе недели",
+		}
+
+		if weekType, exists := weekTypeMap[update.Message.Text]; exists {
+			state.WeekType = weekType
+
+			// Сохраняем расписание
+			scheduleItem := ScheduleItem{
+				Subject:   state.Subject,
+				Time:      state.Time,
+				DayOfWeek: state.DayOfWeek,
+				WeekType:  state.WeekType,
+			}
+
+			userSchedules[userID] = append(userSchedules[userID], scheduleItem)
+
+			// Формируем итоговое сообщение
+			msg.Text = fmt.Sprintf("✅ Предмет добавлен в расписание!\n\n📚 Предмет: %s\n⏰ Время: %s\n📅 День: %s\n🗓️ Неделя: %s\n\nМожете добавить еще предмет командой /create_schedule или посмотреть расписание командой /my_schedule",
+				state.Subject, state.Time, state.DayOfWeek, state.WeekType)
+
+			// Удаляем состояние пользователя
+			delete(userStates, userID)
+		} else {
+			msg.Text = "Выберите тип недели из предложенных вариантов:\n/even, /odd, /both"
+		}
+	}
+
+	bot.Send(msg)
+}
+
+func showSchedule(userID int64, chatID int64, bot *tgbotapi.BotAPI) {
+	schedule, exists := userSchedules[userID]
+	if !exists || len(schedule) == 0 {
+		msg := tgbotapi.NewMessage(chatID, "У вас пока нет расписания. Используйте /create_schedule чтобы создать его.")
+		bot.Send(msg)
+		return
+	}
+
+	// Группируем расписание по дням недели
+	daysMap := make(map[string][]ScheduleItem)
+	for _, item := range schedule {
+		daysMap[item.DayOfWeek] = append(daysMap[item.DayOfWeek], item)
+	}
+
+	// Формируем красивое сообщение
+	var response strings.Builder
+	response.WriteString("📚 Ваше расписание:\n\n")
+
+	daysOrder := []string{"Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"}
+
+	for _, day := range daysOrder {
+		if items, exists := daysMap[day]; exists {
+			response.WriteString(fmt.Sprintf("**%s**:\n", day))
+			for _, item := range items {
+				response.WriteString(fmt.Sprintf("⏰ %s - %s (%s)\n", item.Time, item.Subject, item.WeekType))
+			}
+			response.WriteString("\n")
+		}
+	}
+
+	msg := tgbotapi.NewMessage(chatID, response.String())
+	msg.ParseMode = "Markdown"
+	bot.Send(msg)
+}

@@ -1,0 +1,92 @@
+package main
+
+import (
+	"log"
+	"os"
+
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/joho/godotenv"
+)
+
+func main() {
+	err := godotenv.Load()
+	if err != nil {
+		log.Fatal("Ошибка при загрузке файла .env")
+	}
+
+	bot, err := tgbotapi.NewBotAPI(os.Getenv("BOT_TOKEN")) // создает бота с токеном
+	if err != nil {
+		log.Panic(err)
+	}
+
+	bot.Debug = true //Чтобы видеть, какие запросы отправляются к серверам Telegram и какие ответы приходят.
+
+	log.Printf("Бот %s авторизован", bot.Self.UserName)
+
+	u := tgbotapi.NewUpdate(0) //0 = получать только НОВЫЕ сообщения (те, что пришли после запуска бота)
+	// Если бы было 100, бот получил бы последние 100 старых сообщений
+	u.Timeout = 60 //Бот ждет новые сообщения 60 секунд
+
+	updates := bot.GetUpdatesChan(u) // Создает канал, откуда будут приходить новые сообщения
+
+	for update := range updates { //Бесконечно ждет новые сообщения из канала
+		if update.Message != nil { // Проверяет, что пришло именно текстовое сообщение (а не другой тип update)
+
+			msg := tgbotapi.NewMessage(update.Message.Chat.ID, "")
+			// ============================================================================================================
+			// msg.ReplyToMessageID = update.Message.MessageID  // Делает ответ с цитированием исходного сообщения
+			// ============================================================================================================
+
+			// мб свитч добавить в отдельную функцию
+			// Проверяем ТЕКСТ сообщения
+			// switch update.Message.Text {
+			// case "/start":
+			// 	msg.Text = "Привет, я бот с расписанием. Ты можешь посмотреть расписание на неделю, добавлять дз"
+			// case "/help":
+			// 	msg.Text = "Помощь по командам..."
+			// default:
+			// 	msg.Text = update.Message.Text // эхо для остальных сообщений
+			// }
+			switch update.Message.Text {
+			case "/create_schedule":
+				/// здесь хелп
+			case "/start":
+				msg.Text = "Привет, я бот с расписанием. Ты можешь посмотреть расписание на неделю, добавлять дз. Напиши /help чтобы ознакомиться с функциями"
+			case "/help":
+				msg.Text = "Команды: \n /my_schedule - мое расписание\n /create_schedule - создать расписание\n/add_homework - добавить дз"
+			}
+
+			if update.Message.Photo != nil {
+				// Бот отвечает той же картинкой
+				photo := tgbotapi.NewPhoto(update.Message.Chat.ID, tgbotapi.FileID(update.Message.Photo[len(update.Message.Photo)-1].FileID))
+
+				photo.Caption = update.Message.Text
+				bot.Send(photo)
+
+			}
+
+			if msg.Text == "" {
+				msg.Text = "Я не знаю такой команды. Напиши /help чтобы посмотреть список команд"
+			}
+			bot.Send(msg) //Отправляет сообщение пользователю
+		}
+	}
+}
+
+// func cmd_tg(bot *tgbotapi.BotAPI, message tgbotapi.Message){
+//   cmd := tgbotapi.NewSetMyCommands(
+//     tgbotapi.BotCommand{
+//       Command:     "start",
+//       Description: "press start the bot",
+//     },
+//     tgbotapi.BotCommand{
+//       Command:     "meme",
+//       Description: "press to have fun :)",
+//     },
+//     tgbotapi.BotCommand{
+//       Command:    "break",
+//       Description: "press to destroy the bot",
+//     },
+//   )
+//   bot.Send(cmd)
+// }
